@@ -1,0 +1,395 @@
+#!/bin/sh
+# xshele02
+# Shelest Oleksii
+
+export POSIXLY_CORRECT=yes
+export LC_NUMERIC=en_US.UTF-8
+
+export XTF_PROFIT
+
+
+DATETIME_AFTER="0001-01-01 00:00:00"    # Variable for setting the start date
+A_FLAG=false                            # Variable for setting flag, that -a is already set
+DATETIME_BEFORE="9999-12-31 23:59:59"   # Variable for setting the end date
+B_FLAG=false                            # Variable for setting flag, that -b is already set
+GZ_LOG_FILES=""                         # Variable for collecting all giving files(including .gz) 
+FILES_DATA=""                           # Variable for colecting all data from the files
+CURRENCY=""                             # Variable for setting the currency
+COMMAND=""                              # Variable for setting one command (list, profit etc)
+USER_NAME=""                            # Variable for setting user
+
+
+# Function for giving information how to use the script
+print_help() {
+    echo "POUŽITÍ: xtf [-h|--help] [FILTR] [PŘÍKAZ] UŽIVATEL LOG [LOG2 [...]"
+    echo "FILTR může být kombinace následujících:"
+    echo "          -a DATETIME after: jsou uvažovány pouze záznamy PO tomto datu a čase (bez něj)."
+    echo "                   DATETIME je formátu YYYY-MM-DD HH:MM:SS"
+    echo "          -b DATETIME before: jsou uvažovány pouze záznamy PŘED tímto datem a časem (bez něj)"
+    echo "          -c CURRENCY jsou uvažovány pouze záznamy odpovídající dané měně"
+    echo "PŘÍKAZ může být jeden z:"
+    echo "          list -> výpis záznamů pro daného uživatele."
+    echo "          list-currency -> výpis seřazeného seznamu vyskytujících se měn."
+    echo "          status -> výpis skutečného stavu účtu seskupeného a seřazeného dle jednotlivých měn."
+    echo "          profit -> výpis stavu účtu zákazníka se započítaným fiktivním výnosem."
+}
+
+# Function that returns information after using list command
+#
+# In this function we take all data from the FILES_DATA variable, set all filters and user
+# If the cuurency is not set, then just print all lines, in which is user written
+# If the currency is set(1 or more), then we are looking for lines, in which the currency and the user is written in one time 
+
+list_function(){
+    #echo "list prikaz"
+    printf "%s\n" "$FILES_DATA" | awk -v time_after="$DATETIME_AFTER" -v time_before="$DATETIME_BEFORE" \
+    -v currency_got="$CURRENCY" -v user="$USER_NAME" -F ';' \
+    '
+    {
+        if (currency_got == "" && $2 > time_after && $2 < time_before && $1 == user)
+        {
+            print
+        }
+        else if (currency_got != "") 
+        {   
+            split(currency_got, currency_array, " ")
+            for (currency in currency_array)
+            {
+                if ($2 > time_after && $2 < time_before && $3 == currency_array[currency] && $1 == user)
+                {
+                    print
+                }
+            }
+        }
+    }
+    '
+}
+
+# Function that returns information after using list-currency command
+#
+# Here we are taking the list function as basic one
+# The difference between this functions is that in list-currency we print only currency
+# After finding the information, that we need to print, we sort it and delete the copy(one currency one time)
+
+list_currency_function(){
+    #echo "list-currency prikaz"
+    printf "%s\n" "$FILES_DATA" | awk -v time_after="$DATETIME_AFTER" -v time_before="$DATETIME_BEFORE" \
+    -v currency_got="$CURRENCY" -v user="$USER_NAME" -F ';' \
+    '
+    {
+        if (currency_got == "" && $2 > time_after && $2 < time_before && $1 == user)
+        {
+            print $3
+        }
+        else if (currency_got != "") 
+        {   
+            split(currency_got, currency_array, " ")
+            for (currency in currency_array)
+            {
+                if ($2 > time_after && $2 < time_before && $3 == currency_array[currency] && $1 == user)
+                {
+                    print $3
+                }
+            }
+        }
+    }
+    ' | sort | uniq
+}
+
+
+# Function that returns information after using status command
+#
+# In this function we take all data from the FILES_DATA variable, set all filters and user
+# if the currency is not set, then just make an arrays for every currency in data and calculate the money, 
+# earn or spent on this currency
+# If the currency is set, then as in list function, we do the same thing, but before it we are looking not only for the user,
+# but also for specific currency
+# After this we cut the sum for every currency, sort them and print
+
+status_function(){
+    #echo "prikaz - status"
+    printf "%s\n" "$FILES_DATA" | awk -v time_after="$DATETIME_AFTER" -v time_before="$DATETIME_BEFORE"\
+     -v currency_got="$CURRENCY" -v user="$USER_NAME" -F ';' \ '
+        BEGIN {}
+        {
+        if (currency_got == "" && $2 > time_after && $2 < time_before && $1 == user)
+        {
+            currency_sum[$3] += $4
+        }
+        else if (currency_got != "") 
+        {   
+            split(currency_got, currency_array, " ")
+            for (currency in currency_array)
+            {
+                if ($2 > time_after && $2 < time_before && $3 == currency_array[currency] && $1 == user)
+                {
+                    currency_sum[$3] += $4
+                }
+            }
+        }
+        }   
+        END {
+            for (currency in currency_sum) {
+                final_sum = sprintf("%.4f", currency_sum[currency])
+                print currency " : " final_sum
+            }
+        }
+    ' | sort
+}
+
+
+# Function that returns information after using profit command
+#
+# Here we are taking the status function as basic one
+# At the start, we check is the variable XTF_PROFIT is set
+# If it is not set, then we make it 0.2000
+# If it is set, we divide it 100, to get the part to 1 (x : 1)
+# At the end of the function we check the sum of money
+# If the sum is < 0, then we just cut it, sort and print 
+# If the sum is > 0, then we calculate the profit, cut this sum, sort and after this print
+
+profit_function()
+{
+    #echo "profit prikaz"
+    printf "%s\n" "$FILES_DATA" | awk -v time_after="$DATETIME_AFTER" -v time_before="$DATETIME_BEFORE"\
+     -v currency_got="$CURRENCY" -v benefit="$XTF_PROFIT" -v user="$USER_NAME" -F ';' \ '
+        BEGIN {
+            if (length(benefit) == 0)
+            {
+                benefit = 0.2000
+            }
+            else
+            {
+                benefit /= 100
+            }
+        }
+        {
+        if (currency_got == "" && $2 > time_after && $2 < time_before && $1 == user)
+        {
+            currency_sum[$3] += $4
+        }
+        else if (currency_got != "") 
+        {   
+            split(currency_got, currency_array, " ")
+            for (currency in currency_array)
+            {
+                if ($2 > time_after && $2 < time_before && $3 == currency_array[currency] && $1 == user)
+                {
+                    currency_sum[$3] += $4
+                }
+            }
+        }
+        }   
+        END {
+            for (currency in currency_sum) 
+            {
+                {
+                    if (currency_sum[currency] < 0)
+                    {
+                        final_sum = sprintf("%.4f", currency_sum[currency])
+                        print currency " : " final_sum
+                    }
+                    else if (currency_sum[currency] > 0)
+                    {   
+                        sum_after = int(currency_sum[currency] * 10000) / 10000 + currency_sum[currency] * benefit
+                        final_sum = sprintf("%.4f", sum_after)
+                        print currency " : " final_sum
+                    }
+                }
+            }
+            }
+    ' | sort
+}
+
+# Function for checking the correct format of data in files
+
+# Firstly we check that the name is available
+# After this we check that 2 element in line is correct formatted date
+# Then we check that 3 element is correctly set currency
+# Finally we check that 4 element in line is the number with 4 digits after .
+# If some of this checks is failed, return 1 -> error
+
+check_files_function()
+{
+    printf "%s\n" "$FILES_DATA" | awk  -F ';' '
+    {
+        if (length($1) == 0)
+        {
+            exit 1
+        }
+        if (!match($2, /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/))
+        {
+            exit 1
+        }
+
+        if(!match($3, /^[A-Z]{3}$/))
+        {
+            if(!match($3, /^[a-z]{3}$/))
+            {
+                exit 1
+            }
+        }
+
+        if(!match($4, /^-?[0-9]+\.[0-9][0-9][0-9][0-9]$/))
+        {
+            exit 1
+        }
+    }
+    '
+}
+
+# Here we are taking all elements in command line
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --help | -h)                                                # if the 1 element is -h or --help
+            print_help;                                             # call the function
+            exit 0 
+            ;;
+        list | list-currency | status | profit)                     # if the element is one of the commands
+            if [ -z "$COMMAND" ]; then                              # and the command is not set
+                COMMAND="$1"                                        # set the command
+            else
+                echo "Error: Only 1 command is allowed!!!" >&2; 
+                exit 1
+            fi
+            shift 
+            ;;
+        -a)                                                         # if we got the -a filter
+            case "$2" in
+                ([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ [0-9][0-9]:[0-9][0-9]:[0-9][0-9])  # checks the format
+                    if [ "$A_FLAG" '=' false ]; then                # if -a filter is not set
+                        DATETIME_AFTER="$2"                         # set the variable
+                        A_FLAG=true                                 # set the flag
+                    else
+                       echo "Error: -a was already set!!!" >&2; 
+                       exit 1
+                    fi 
+                    shift; 
+                    shift
+                    ;;
+                *)
+                    echo "Error: DATETIME must be in format YYYY-MM-DD HH:MM:SS and with correct data!!!" >&2; 
+                    exit 1
+            esac;;
+        -b)                                                         # the same as -a filter
+            case "$2" in
+                ([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ [0-9][0-9]:[0-9][0-9]:[0-9][0-9])
+                    if [ "$B_FLAG" '=' false ]; then  
+                        DATETIME_BEFORE="$2"
+                        B_FLAG=true
+                    else
+                       echo "Error: -b was already set!!!" >&2; 
+                       exit 1
+                    fi 
+                    shift; 
+                    shift
+                    ;;
+                *)
+                    echo "Error: DATETIME must be in format YYYY-MM-DD HH:MM:SS and with correct data!!!" >&2;  
+                    exit 1
+            esac;;
+        -c)                                                         # if we got the -c filter
+            if [ -z "$2" ]; then                                    # check that we have something after -c
+                    echo "Error: The CURRENCY value after the -c switch was not entered!!!" >&2; 
+                    exit 1
+                fi
+                    if expr "$2" : '[A-Z]\{3\}$' >/dev/null; then   # check the format (uppercase)
+                        CURRENCY="$CURRENCY $2"                     # add currency to the variable
+                    else
+                        if expr "$2" : '[a-z]\{3\}$' >/dev/null; then   # check the format (lowercase)
+                            CURRENCY="$CURRENCY $2"                     # add currency to the variable
+                        else  
+                            echo "Error: Currency must be three letters in one register!!!" >&2;
+                            exit 1
+                        fi
+                    fi
+
+                shift; shift ;;
+        *)
+            if ! [ -f "$1" ]; then                                  # check for the file
+                if [ -z "$USER_NAME" ]; then                        # if the user is not set
+                    USER_NAME="$1"                                  # set the variable
+                else
+                    echo "Error: User_name is already set!!!" >&2;
+                    exit 1
+                fi
+	        else
+                if [ -z "$USER_NAME" ]; then                        # if it is the name of file, but the user is not set
+                    USER_NAME="$1"                                  # set the variable
+                else 
+                    GZ_LOG_FILES="$GZ_LOG_FILES$1;"                 # add the file to the variable and the ; at the end of each filename
+                fi
+            fi
+            shift;;
+    esac
+done
+
+OLD_IFS="$IFS"      # create the variable for saving the old format
+IFS=";"             # set the new one
+
+# Taking all data in variable with files
+for file in $GZ_LOG_FILES; do
+    case "$file" in
+        *.gz)                                               # if the file is .gz format
+            FILES_DATA="$FILES_DATA$(gzip -d -c "$file")    
+"                                                           # unzip it and collect all data into the varible
+            ;;
+        *)                                                  # if it is just log file
+            FILES_DATA="$FILES_DATA$(cat "$file")          
+"                                                           # collect all data without unzipping
+            ;;
+    esac
+done
+
+IFS="$OLD_IFS"      # return the old format
+
+FILES_DATA=$(printf "%s" "$FILES_DATA" | sed 's/^[[:space:]\n]*//; s/[[:space:]\n]*$//') # delete all tabs, spaces and \n symbols 
+                                                                                         # from the beginning and the end of lines
+
+# If user is not set
+if [ -z "$USER_NAME" ]; then
+    echo "Error: User_name is not set!!!" >&2;
+    exit 1
+fi
+
+# If variable for files is empty
+if [ -z "$GZ_LOG_FILES" ]; then
+    echo "Error: Any file is not given!!!" >&2;
+    exit 1
+fi
+
+# If all given files are empty, return 0 
+if [ -z "$FILES_DATA" ]; then 
+    exit 0
+else 
+    # Call the function for checking the format of the data in files
+    check_files_function
+    if [ $? -eq 1 ]; then       # if function returns 1
+        echo "Error: File has bad format!!!" >&2;
+        exit 1
+    fi
+fi
+
+# If command is not set from the command line
+if [ -z "$COMMAND" ]; then
+    COMMAND="list"          # set the command list
+fi
+
+# Based on the command, call the special function
+case "$COMMAND" in
+    list)
+        list_function
+        ;;
+    list-currency)
+        list_currency_function
+        ;;
+    status)
+        status_function
+        ;;
+    profit)
+        profit_function
+        ;;
+esac
+#echo "OK"
+exit 0      # if script made all things before this without errors, return 0
+
